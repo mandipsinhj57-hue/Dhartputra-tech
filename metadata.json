@@ -1,0 +1,6 @@
+{
+  "name": "DhartiPutra.tech",
+  "description": "Precision agritech platform featuring real satellite analysis with free satellite view providers, AI plant disease detection, Mitra AI assistant, Kisan Bhai tools, and an Admin Panel. Developed by SMD (Shree Momay Development).",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,372 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'mandipsinhj57@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'otpVerified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'phone', 'village', 'district',
+          'state', 'primaryCrop', 'landAcres', 'role', 'otpVerified',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['farmer', 'admin']
+        && data.otpVerified is bool
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 24))
+        && (!('village' in data) || (data.village is string && data.village.size() <= 100))
+        && (!('district' in data) || (data.district is string && data.district.size() <= 100))
+        && (!('state' in data) || (data.state is string && data.state.size() <= 80))
+        && (!('primaryCrop' in data) || (data.primaryCrop is string && data.primaryCrop.size() <= 60))
+        && (!('landAcres' in data) || (data.landAcres is number && data.landAcres >= 0 && data.landAcres <= 100000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt == request.time;
+    }
+
+    function isValidFarmParcel(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'cropType', 'areaAcres', 'lat', 'lng',
+          'lastNdvi', 'moistureIndex', 'healthStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'cropType', 'areaAcres', 'lat', 'lng',
+          'soilType', 'irrigationType', 'lastNdvi', 'moistureIndex',
+          'healthStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.cropType is string && data.cropType.size() >= 1 && data.cropType.size() <= 60
+        && data.areaAcres is number && data.areaAcres > 0 && data.areaAcres <= 50000
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && (!('soilType' in data) || (data.soilType is string && data.soilType.size() <= 60))
+        && (!('irrigationType' in data) || (data.irrigationType is string && data.irrigationType.size() <= 60))
+        && data.lastNdvi is number && data.lastNdvi >= -1 && data.lastNdvi <= 1
+        && data.moistureIndex is number && data.moistureIndex >= 0 && data.moistureIndex <= 100
+        && data.healthStatus in ['Optimal', 'Moderate Stress', 'Critical Stress']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDiseaseScan(data) {
+      return data.keys().hasAll([
+          'ownerId', 'cropName', 'diseaseName', 'confidence', 'severity',
+          'treatment', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'farmerName', 'cropName', 'symptoms', 'diseaseName',
+          'confidence', 'severity', 'treatment', 'preventiveSteps',
+          'status', 'adminNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && (!('farmerName' in data) || (data.farmerName is string && data.farmerName.size() <= 100))
+        && data.cropName is string && data.cropName.size() >= 1 && data.cropName.size() <= 80
+        && (!('symptoms' in data) || (data.symptoms is string && data.symptoms.size() <= 600))
+        && data.diseaseName is string && data.diseaseName.size() >= 1 && data.diseaseName.size() <= 120
+        && data.confidence is number && data.confidence >= 0 && data.confidence <= 100
+        && data.severity in ['Low', 'Moderate', 'High', 'Healthy']
+        && data.treatment is string && data.treatment.size() >= 1 && data.treatment.size() <= 1200
+        && (!('preventiveSteps' in data) || (data.preventiveSteps is string && data.preventiveSteps.size() <= 1000))
+        && data.status in ['diagnosed', 'reviewed', 'resolved']
+        && (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 600))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKhataEntry(data) {
+      return data.keys().hasAll([
+          'ownerId', 'type', 'category', 'title', 'amountInr', 'entryDate',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'type', 'category', 'title', 'amountInr', 'cropName',
+          'entryDate', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.type in ['expense', 'income']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.amountInr is number && data.amountInr >= 0 && data.amountInr <= 100000000
+        && (!('cropName' in data) || (data.cropName is string && data.cropName.size() <= 60))
+        && data.entryDate is string && data.entryDate.size() >= 4 && data.entryDate.size() <= 32
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMandiRate(data) {
+      return data.keys().hasAll([
+          'commodity', 'market', 'state', 'minPrice', 'maxPrice',
+          'modalPrice', 'unit', 'isActive', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'commodity', 'variety', 'market', 'state', 'minPrice', 'maxPrice',
+          'modalPrice', 'unit', 'changePct', 'isActive', 'updatedBy', 'updatedAt'
+        ])
+        && data.commodity is string && data.commodity.size() >= 1 && data.commodity.size() <= 80
+        && (!('variety' in data) || (data.variety is string && data.variety.size() <= 80))
+        && data.market is string && data.market.size() >= 1 && data.market.size() <= 100
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 60
+        && data.minPrice is number && data.minPrice >= 0 && data.minPrice <= 1000000
+        && data.maxPrice is number && data.maxPrice >= 0 && data.maxPrice <= 1000000
+        && data.modalPrice is number && data.modalPrice >= 0 && data.modalPrice <= 1000000
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && (!('changePct' in data) || (data.changePct is number && data.changePct >= -100 && data.changePct <= 1000))
+        && data.isActive is bool
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidGovScheme(data) {
+      return data.keys().hasAll(['title', 'benefit', 'category', 'isActive', 'updatedAt'])
+        && data.keys().hasOnly([
+          'title', 'ministry', 'benefit', 'eligibility', 'officialUrl',
+          'category', 'isActive', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && (!('ministry' in data) || (data.ministry is string && data.ministry.size() <= 120))
+        && data.benefit is string && data.benefit.size() >= 1 && data.benefit.size() <= 400
+        && (!('eligibility' in data) || (data.eligibility is string && data.eligibility.size() <= 500))
+        && (!('officialUrl' in data) || (data.officialUrl is string && data.officialUrl.size() <= 300))
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.isActive is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAdvisory(data) {
+      return data.keys().hasAll(['title', 'region', 'severity', 'message', 'isActive', 'createdAt'])
+        && data.keys().hasOnly([
+          'title', 'region', 'severity', 'message', 'authorEmail', 'isActive', 'createdAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.region is string && data.region.size() >= 1 && data.region.size() <= 100
+        && data.severity in ['Info', 'Watch', 'Urgent']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 1000
+        && (!('authorEmail' in data) || (data.authorEmail is string && data.authorEmail.size() <= 160))
+        && data.isActive is bool
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && (incoming().role == 'farmer' || isBootstrappedAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'phone', 'village', 'district', 'state',
+              'primaryCrop', 'landAcres', 'otpVerified', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isBootstrappedAdmin()
+        && isValidId(adminId)
+        && isValidAdminGrant(incoming())
+        && incoming().uid == adminId
+        && incoming().grantedBy == request.auth.uid;
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(adminId);
+    }
+
+    match /farms/{farmId} {
+      allow get: if isSignedIn() && isValidId(farmId) && ((resource != null && existing().ownerId == request.auth.uid) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(farmId)
+        && isValidFarmParcel(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(farmId)
+        && isValidFarmParcel(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'cropType', 'areaAcres', 'lat', 'lng', 'soilType',
+              'irrigationType', 'lastNdvi', 'moistureIndex', 'healthStatus', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(farmId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /disease_scans/{scanId} {
+      allow get: if isSignedIn() && isValidId(scanId) && ((resource != null && existing().ownerId == request.auth.uid) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(scanId)
+        && isValidDiseaseScan(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'diagnosed'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(scanId)
+        && isValidDiseaseScan(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && existing().status != 'resolved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(scanId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /khata_entries/{entryId} {
+      allow get: if isSignedIn() && isValidId(entryId) && ((resource != null && existing().ownerId == request.auth.uid) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidKhataEntry(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidKhataEntry(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'type', 'category', 'title', 'amountInr', 'cropName',
+              'entryDate', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(entryId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /mandi_rates/{rateId} {
+      allow get: if isValidId(rateId) && ((resource != null && resource.data.isActive == true) || isAdmin());
+      allow list: if resource.data.isActive == true || isAdmin();
+      allow create: if isAdmin() && isValidId(rateId) && isValidMandiRate(incoming());
+      allow update: if isAdmin()
+        && isValidId(rateId)
+        && isValidMandiRate(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'commodity', 'variety', 'market', 'state', 'minPrice', 'maxPrice',
+          'modalPrice', 'unit', 'changePct', 'isActive', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(rateId);
+    }
+
+    match /gov_schemes/{schemeId} {
+      allow get: if isValidId(schemeId) && ((resource != null && resource.data.isActive == true) || isAdmin());
+      allow list: if resource.data.isActive == true || isAdmin();
+      allow create: if isAdmin() && isValidId(schemeId) && isValidGovScheme(incoming());
+      allow update: if isAdmin()
+        && isValidId(schemeId)
+        && isValidGovScheme(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'ministry', 'benefit', 'eligibility', 'officialUrl',
+          'category', 'isActive', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(schemeId);
+    }
+
+    match /advisories/{advisoryId} {
+      allow get: if isValidId(advisoryId) && ((resource != null && resource.data.isActive == true) || isAdmin());
+      allow list: if resource.data.isActive == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(advisoryId)
+        && isValidAdvisory(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(advisoryId)
+        && isValidAdvisory(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'region', 'severity', 'message', 'authorEmail', 'isActive'
+        ]);
+      allow delete: if isAdmin() && isValidId(advisoryId);
+    }
+  }
+}

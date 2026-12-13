@@ -1,0 +1,182 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Farmer or operator profile with verification status and farm metadata",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "village": { "type": "string", "maxLength": 100 },
+        "district": { "type": "string", "maxLength": 100 },
+        "state": { "type": "string", "maxLength": 80 },
+        "primaryCrop": { "type": "string", "maxLength": 60 },
+        "landAcres": { "type": "number" },
+        "role": { "type": "string", "enum": ["farmer", "admin"] },
+        "otpVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "otpVerified", "createdAt", "updatedAt"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Authorized admin record granting access to the External Admin Panel",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "FarmParcel": {
+      "title": "FarmParcel",
+      "description": "Geo-located farm parcel monitored via satellite imagery and vegetation indices",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "cropType": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "areaAcres": { "type": "number" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "soilType": { "type": "string", "maxLength": 60 },
+        "irrigationType": { "type": "string", "maxLength": 60 },
+        "lastNdvi": { "type": "number" },
+        "moistureIndex": { "type": "number" },
+        "healthStatus": { "type": "string", "enum": ["Optimal", "Moderate Stress", "Critical Stress"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "cropType", "areaAcres", "lat", "lng", "lastNdvi", "moistureIndex", "healthStatus", "createdAt", "updatedAt"]
+    },
+    "DiseaseScan": {
+      "title": "DiseaseScan",
+      "description": "Plant pathology scan and treatment advisory generated from uploaded crop photos",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "farmerName": { "type": "string", "maxLength": 100 },
+        "cropName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "symptoms": { "type": "string", "maxLength": 600 },
+        "diseaseName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "confidence": { "type": "number" },
+        "severity": { "type": "string", "enum": ["Low", "Moderate", "High", "Healthy"] },
+        "treatment": { "type": "string", "maxLength": 1200 },
+        "preventiveSteps": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["diagnosed", "reviewed", "resolved"] },
+        "adminNotes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "cropName", "diseaseName", "confidence", "severity", "treatment", "status", "createdAt", "updatedAt"]
+    },
+    "KhataEntry": {
+      "title": "KhataEntry",
+      "description": "Kisan Bhai farm expense and harvest income ledger entry",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["expense", "income"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amountInr": { "type": "number" },
+        "cropName": { "type": "string", "maxLength": 60 },
+        "entryDate": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "type", "category", "title", "amountInr", "entryDate", "createdAt", "updatedAt"]
+    },
+    "MandiRate": {
+      "title": "MandiRate",
+      "description": "APMC Mandi commodity market rate managed by admins",
+      "type": "object",
+      "properties": {
+        "commodity": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "variety": { "type": "string", "maxLength": 80 },
+        "market": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "state": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "minPrice": { "type": "number" },
+        "maxPrice": { "type": "number" },
+        "modalPrice": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 30 },
+        "changePct": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commodity", "market", "state", "minPrice", "maxPrice", "modalPrice", "unit", "isActive", "updatedAt"]
+    },
+    "GovScheme": {
+      "title": "GovScheme",
+      "description": "Agricultural government subsidy and welfare scheme",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "ministry": { "type": "string", "maxLength": 120 },
+        "benefit": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "eligibility": { "type": "string", "maxLength": 500 },
+        "officialUrl": { "type": "string", "maxLength": 300 },
+        "category": { "type": "string", "maxLength": 60 },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "benefit", "category", "isActive", "updatedAt"]
+    },
+    "AdvisoryBroadcast": {
+      "title": "AdvisoryBroadcast",
+      "description": "Regional agricultural advisory or pest/weather alert published by admins",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "region": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "severity": { "type": "string", "enum": ["Info", "Watch", "Urgent"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "authorEmail": { "type": "string", "maxLength": 160 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "region", "severity", "message", "isActive", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private farmer user profiles with PII restricted to owner or admin"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Admin role grants managed by the bootstrapped owner"
+    },
+    "/farms/{farmId}": {
+      "schema": { "$ref": "#/entities/FarmParcel" },
+      "description": "Geo-tagged farm parcels for satellite NDVI and moisture tracking"
+    },
+    "/disease_scans/{scanId}": {
+      "schema": { "$ref": "#/entities/DiseaseScan" },
+      "description": "Crop disease image diagnoses and agronomist review states"
+    },
+    "/khata_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/KhataEntry" },
+      "description": "Personal Kisan Bhai expense and income ledger entries"
+    },
+    "/mandi_rates/{rateId}": {
+      "schema": { "$ref": "#/entities/MandiRate" },
+      "description": "Live APMC Mandi prices readable when active and managed by admins"
+    },
+    "/gov_schemes/{schemeId}": {
+      "schema": { "$ref": "#/entities/GovScheme" },
+      "description": "Government schemes directory readable when active and managed by admins"
+    },
+    "/advisories/{advisoryId}": {
+      "schema": { "$ref": "#/entities/AdvisoryBroadcast" },
+      "description": "Regional weather and pest advisories published by admins"
+    }
+  }
+}
