@@ -240,31 +240,31 @@ export const DEFAULT_ADVISORIES_SEED = [
 export const FREE_SATELLITE_PROVIDERS = [
   {
     id: "copernicus",
-    name: "Copernicus Browser (Sentinel-2 NDVI)",
-    description: "Free 10m ESA Sentinel-2 true-color & NDVI vegetation satellite view.",
-    url: "https://browser.dataspace.copernicus.eu/?zoom=15&lat=22.3039&lng=70.8022&themeId=DEFAULT-THEME&datasetId=S2_L2A_CDAS&layerId=3_NDVI",
-    tier: "Free · 10m Sentinel-2 NDVI",
+    name: "Copernicus Browser (Latest Sentinel-2 NDVI)",
+    description: "Latest near-day 10m ESA Sentinel-2 true-color & NDVI vegetation view.",
+    url: "https://browser.dataspace.copernicus.eu/?zoom=15&lat=22.2587&lng=70.7958&themeId=DEFAULT-THEME&datasetId=S2_L2A_CDAS&layerId=3_NDVI",
+    tier: "Near-Day · 10m Sentinel-2 NDVI",
   },
   {
     id: "nasa_worldview",
-    name: "NASA Worldview (EOSDIS)",
-    description: "Daily global satellite reflectance, thermal anomalies & soil moisture layers.",
+    name: "NASA Worldview (Daily Satellite)",
+    description: "Daily global VIIRS/MODIS satellite reflectance, thermal anomalies & moisture.",
     url: "https://worldview.earthdata.nasa.gov/",
-    tier: "Free · Daily Global Pass",
+    tier: "Daily Pass · Near Real-Time",
   },
   {
     id: "google_earth",
     name: "Google Earth Web",
-    description: "Free high-resolution aerial field boundary and terrain viewer.",
-    url: "https://earth.google.com/web/@22.3039,70.8022,160a,750d,35y,0h,0t,0r",
+    description: "High-resolution aerial field boundary and latest terrain viewer.",
+    url: "https://earth.google.com/web/@22.2587,70.7958,160a,750d,35y,0h,0t,0r",
     tier: "Free · High-Res Aerial",
   },
   {
     id: "zoom_earth",
     name: "Zoom Earth Live Satellite",
     description: "Live satellite cloud cover, rainfall radar, and wind tracking.",
-    url: "https://zoom.earth/maps/satellite/#view=22.3039,70.8022,14z",
-    tier: "Free · Live Weather Sat",
+    url: "https://zoom.earth/maps/satellite/#view=22.2587,70.7958,14z",
+    tier: "Live · Weather & Clouds",
   },
   {
     id: "isro_bhuvan",
@@ -276,8 +276,8 @@ export const FREE_SATELLITE_PROVIDERS = [
   {
     id: "usgs_earthexplorer",
     name: "USGS EarthExplorer (Landsat)",
-    description: "Free historical Landsat thermal & multispectral satellite archive.",
+    description: "Latest & historical Landsat thermal and multispectral satellite archive.",
     url: "https://earthexplorer.usgs.gov/",
-    tier: "Free · Historical Archive",
+    tier: "Free · Landsat Archive",
   },
 ];

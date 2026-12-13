@@ -24,6 +24,7 @@ import {
   ensureUserProfile,
   handleFirestoreError,
   OperationType,
+  signInWithGoogle,
   signOutUser,
 } from "./lib/firebase";
 import {
@@ -71,6 +72,11 @@ const UI_COPY: Record<
     cardMitraDesc: string;
     cardKisanTitle: string;
     cardKisanDesc: string;
+    gateTitle: string;
+    gateSub: string;
+    gateBtn: string;
+    gateLoading: string;
+    gateSigningCheck: string;
   }
 > = {
   English: {
@@ -93,6 +99,12 @@ const UI_COPY: Record<
     cardMitraDesc: "Chat in English, Hindi, or Gujarati for fertilizer, irrigation, and pest help.",
     cardKisanTitle: "Kisan Bhai Suite",
     cardKisanDesc: "APMC Mandi prices, 7-day spray weather, NPK calculator, Khata, and Govt schemes.",
+    gateTitle: "Sign in with Google to continue",
+    gateSub:
+      "Google Sign-In is required to access satellite farm maps, live NDVI crop health, plant disease diagnosis, Mitra AI, and your saved Kisan Bhai records.",
+    gateBtn: "Continue with Google",
+    gateLoading: "Connecting Google Account...",
+    gateSigningCheck: "Checking your Google account...",
   },
   Hindi: {
     heroKicker: "DhartiPutra.tech · SMD (Shree Momay Development) द्वारा निर्मित",
@@ -113,7 +125,13 @@ const UI_COPY: Record<
     cardMitraTitle: "मित्र AI सहायक",
     cardMitraDesc: "खाद, सिंचाई और कीट नियंत्रण के लिए हिंदी, गुजराती या अंग्रेजी में पूछें।",
     cardKisanTitle: "किसान भाई टूल्स",
-    cardKisanDesc: "मंडी भाव, 7 दिन का मौसम, NPK कैलकुलेटर, किसान खाता और सरकारी योजनाएं।",
+    cardKisanDesc: "मंडी भाव, 7 दिन का मौसम, NPK कैलकुटर, किसान खाता और सरकारी योजनाएं।",
+    gateTitle: "आगे बढ़ने के लिए Google से साइन इन करें",
+    gateSub:
+      "सैटेलाइट खेत मैप, लाइव NDVI फसल स्वास्थ्य, रोग जांच, मित्र AI और किसान भाई टूल्स का उपयोग करने के लिए Google साइन इन अनिवार्य है।",
+    gateBtn: "Google से साइन इन करें",
+    gateLoading: "Google खाता जुड़ रहा है...",
+    gateSigningCheck: "आपका Google खाता जांचा जा रहा है...",
   },
   Gujarati: {
     heroKicker: "DhartiPutra.tech · SMD (Shree Momay Development) દ્વારા નિર્મિત",
@@ -135,6 +153,12 @@ const UI_COPY: Record<
     cardMitraDesc: "ખાતર, પિયત અને જીવાત નિયંત્રણ માટે ગુજરાતી, હિન્દી કે અંગ્રેજીમાં પૂછો.",
     cardKisanTitle: "કિસાન ભાઈ ટૂલ્સ",
     cardKisanDesc: "APMC મંડી ભાવ, 7 દિવસનું હવામાન, ખાતર ગણતરી, ખાતું અને યોજનાઓ.",
+    gateTitle: "આગળ વધવા માટે Google થી સાઇન ઇન કરો",
+    gateSub:
+      "સેટેલાઇટ ખેતર નકશો, લાઇવ NDVI પાક તંદુરસ્તી, રોગ તપાસ, મિત્ર AI અને કિસાન ભાઈ ટૂલ્સ વાપરવા માટે Google સાઇન ઇન ફરજિયાત છે.",
+    gateBtn: "Google થી સાઇન ઇન કરો",
+    gateLoading: "Google એકાઉન્ટ જોડાઈ રહ્યું છે...",
+    gateSigningCheck: "તમારું Google એકાઉન્ટ તપાસાઈ રહ્યું છે...",
   },
 };
 
@@ -159,6 +183,8 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [signInBusy, setSignInBusy] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
 
   // User-scoped Firestore collections
   const [farms, setFarms] = useState<FarmParcel[]>([]);
@@ -207,8 +233,11 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Public active catalog listeners
+  // User-owned & catalog Firestore listeners (only after Google Sign-In)
+  const uid = firebaseUser?.uid || null;
   useEffect(() => {
+    if (!authReady || !uid) return;
+
     const unsubMandi = onSnapshot(
       query(collection(db, "mandi_rates"), where("isActive", "==", true), limit(50)),
       (snap) => {
@@ -246,10 +275,8 @@ export default function App() {
       unsubSchemes();
       unsubAdvisories();
     };
-  }, []);
+  }, [authReady, uid]);
 
-  // User-owned Firestore listeners
-  const uid = firebaseUser?.uid || null;
   useEffect(() => {
     if (!authReady || !uid) return;
 
@@ -284,6 +311,37 @@ export default function App() {
     };
   }, [authReady, uid]);
 
+  const copy = UI_COPY[language];
+
+  const handleCompulsoryGoogleSignIn = async () => {
+    setSignInBusy(true);
+    setSignInError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setSignInError(
+        err instanceof Error
+          ? err.message
+          : "Google Sign-In failed or popup was closed. Please try again."
+      );
+    } finally {
+      setSignInBusy(false);
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F6F8F6] px-4">
+        <div className="bg-white border border-[#DCE3DD] rounded-xl px-8 py-6 text-center space-y-2">
+          <div className="text-lg font-bold text-[#111914] font-display">
+            DhartiPutra.tech
+          </div>
+          <p className="text-xs text-[#4A594E]">{copy.gateSigningCheck}</p>
+        </div>
+      </div>
+    );
+  }
+
   // Completely Separate External Admin Panel View (/admin)
   if (section === "admin") {
     return (
@@ -300,7 +358,110 @@ export default function App() {
     );
   }
 
-  const copy = UI_COPY[language];
+  // Compulsory Google Sign-In Gate for Farmer App
+  if (!firebaseUser) {
+    return (
+      <div className="min-h-screen flex flex-col bg-[#F6F8F6] text-[#111914]">
+        <header className="bg-white border-b border-[#DCE3DD]">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <span className="text-lg font-bold tracking-tight text-[#111914] font-display">
+              DhartiPutra.tech
+            </span>
+            <div className="inline-flex items-center gap-1 p-1 bg-[#F6F8F6] border border-[#DCE3DD] rounded-lg">
+              {(["English", "Hindi", "Gujarati"] as AppLanguage[]).map((lang) => (
+                <button
+                  key={lang}
+                  onClick={() => setLanguage(lang)}
+                  className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                    language === lang
+                      ? "bg-[#14532D] text-white"
+                      : "text-[#4A594E] hover:text-[#111914]"
+                  }`}
+                >
+                  {lang === "Hindi" ? "हिन्दी" : lang === "Gujarati" ? "ગુજરાતી" : "English"}
+                </button>
+              ))}
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-10">
+          <div className="max-w-5xl w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            <div className="lg:col-span-6 bg-white border border-[#DCE3DD] rounded-xl p-7 sm:p-9 flex flex-col justify-between space-y-6">
+              <div className="space-y-4">
+                <p className="text-xs font-medium text-[#14532D]">
+                  {copy.heroKicker}
+                </p>
+                <h1 className="text-2xl sm:text-3xl font-semibold text-[#111914] tracking-tight leading-tight [text-wrap:balance]">
+                  {copy.gateTitle}
+                </h1>
+                <p className="text-sm text-[#4A594E] leading-relaxed">
+                  {copy.gateSub}
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                {signInError && (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                    {signInError}
+                  </div>
+                )}
+
+                <button
+                  onClick={handleCompulsoryGoogleSignIn}
+                  disabled={signInBusy}
+                  className="w-full py-3 px-5 bg-[#14532D] hover:bg-[#166534] text-white font-medium text-sm rounded-lg transition-colors cursor-pointer disabled:opacity-60 flex items-center justify-center gap-3"
+                >
+                  <span className="w-5 h-5 rounded-full bg-white flex items-center justify-center shrink-0">
+                    <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.3 0 6.08-1.09 8.11-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.23 1.18-3.25 0-6.01-2.2-7-5.16H1.01v3.14C3.05 21.2 7.21 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5 14.01c-.25-.74-.39-1.54-.39-2.36 0-.82.14-1.62.39-2.36V6.15H1.01C.37 7.43 0 8.88 0 11.65s.37 4.22 1.01 5.5l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.8 1.01 6.85l3.99 3.14c.99-2.96 3.75-5.24 7-5.24Z"
+                      />
+                    </svg>
+                  </span>
+                  <span>{signInBusy ? copy.gateLoading : copy.gateBtn}</span>
+                </button>
+
+                <div className="pt-2 flex items-center justify-between text-xs text-[#4A594E]">
+                  <span>Google Account Required</span>
+                  <a
+                    href="/admin"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[#14532D] hover:underline"
+                  >
+                    Admin Panel <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 rounded-xl overflow-hidden border border-[#DCE3DD] bg-[#EDF1EE] min-h-[280px]">
+              <img
+                src="/src/assets/images/hero_indian_farmland_1797135339065.jpg"
+                alt="Aerial view of irrigated Indian farmland"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F8F6] text-[#111914]">

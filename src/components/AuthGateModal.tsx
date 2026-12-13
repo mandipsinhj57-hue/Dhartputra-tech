@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { CheckCircle2, Lock, Phone, ShieldCheck, X } from "lucide-react";
 import { doc, serverTimestamp, updateDoc } from "firebase/firestore";
 import {
@@ -40,6 +40,17 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   const [otpInput, setOtpInput] = useState("");
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpMessage, setOtpMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (profile) {
+      setPhone(profile.phone || "+91 ");
+      setVillage(profile.village || "");
+      setDistrict(profile.district || "");
+      setStateName(profile.state || "Gujarat");
+      setPrimaryCrop(profile.primaryCrop || "Cotton");
+      setLandAcres(String(profile.landAcres ?? 4.5));
+    }
+  }, [profile]);
 
   if (!isOpen) return null;
 

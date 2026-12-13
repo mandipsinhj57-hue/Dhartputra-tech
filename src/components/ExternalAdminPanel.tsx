@@ -346,6 +346,11 @@ export const ExternalAdminPanel: React.FC<ExternalAdminPanelProps> = ({
           <p className="text-sm text-[#4A594E] leading-relaxed">
             This dedicated administration console for DhartiPutra.tech is protected by Firebase Role-Based Security Rules. Sign in with the authorized administrator account ({BOOTSTRAPPED_ADMIN_EMAIL}) to manage farmers, disease reviews, Mandi prices, schemes, and satellite telemetry.
           </p>
+          {statusBanner && (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+              {statusBanner}
+            </div>
+          )}
           {userEmail && !isAdmin && (
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
               Currently signed in as <span className="font-semibold">{userEmail}</span>, which does not have administrator privileges.
@@ -354,11 +359,26 @@ export const ExternalAdminPanel: React.FC<ExternalAdminPanelProps> = ({
           <div className="flex flex-wrap items-center gap-3 pt-1">
             {!userEmail && (
               <button
-                onClick={() => void signInWithGoogle()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#14532D] hover:bg-[#166534] rounded-lg cursor-pointer"
+                onClick={async () => {
+                  setLoading(true);
+                  setStatusBanner(null);
+                  try {
+                    await signInWithGoogle();
+                  } catch (err) {
+                    setStatusBanner(
+                      err instanceof Error
+                        ? err.message
+                        : "Admin Google Sign-In failed. Please allow popups and try again."
+                    );
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+                disabled={loading}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#14532D] hover:bg-[#166534] rounded-lg cursor-pointer disabled:opacity-60"
               >
                 <Lock className="w-4 h-4" />
-                Admin Google Sign-In
+                {loading ? "Signing in..." : "Admin Google Sign-In"}
               </button>
             )}
             {onExitAdminMode && (

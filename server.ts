@@ -9,7 +9,11 @@ import { GoogleGenAI, Type } from "@google/genai";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT =
+  process.env.NODE_ENV !== "production" ||
+  (Boolean(process.env.DEFAULT_APP_PORT) && process.env.PORT === process.env.NGINX_PORT)
+    ? Number(process.env.DEFAULT_APP_PORT || 3000)
+    : Number(process.env.PORT || 3000);
 const MODEL_TEXT = "gemini-4-hydrogen";
 
 function getGeminiClient(): GoogleGenAI {
@@ -43,25 +47,29 @@ function buildFreeSatelliteLinks(lat: number, lng: number) {
   const latStr = lat.toFixed(5);
   const lngStr = lng.toFixed(5);
   const bbox = `${(lng - 0.12).toFixed(4)},${(lat - 0.12).toFixed(4)},${(lng + 0.12).toFixed(4)},${(lat + 0.12).toFixed(4)}`;
+  const now = new Date();
+  const twoWeeksAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+  const toIso = now.toISOString().slice(0, 10) + "T23:59:59.999Z";
+  const fromIso = twoWeeksAgo.toISOString().slice(0, 10) + "T00:00:00.000Z";
   return [
     {
       id: "copernicus",
-      name: "Copernicus Browser (Sentinel-2 NDVI)",
-      description: "Free 10m ESA Sentinel-2 true-color & NDVI vegetation satellite view.",
-      url: `https://browser.dataspace.copernicus.eu/?zoom=15&lat=${latStr}&lng=${lngStr}&themeId=DEFAULT-THEME&datasetId=S2_L2A_CDAS&layerId=3_NDVI`,
-      tier: "Free · 10m Sentinel-2 NDVI",
+      name: "Copernicus Browser (Latest Sentinel-2 NDVI)",
+      description: "Latest near-day 10m ESA Sentinel-2 true-color & NDVI vegetation view.",
+      url: `https://browser.dataspace.copernicus.eu/?zoom=15&lat=${latStr}&lng=${lngStr}&themeId=DEFAULT-THEME&datasetId=S2_L2A_CDAS&fromTime=${encodeURIComponent(fromIso)}&toTime=${encodeURIComponent(toIso)}&layerId=3_NDVI`,
+      tier: "Near-Day · 10m Sentinel-2 NDVI",
     },
     {
       id: "nasa_worldview",
-      name: "NASA Worldview (EOSDIS)",
-      description: "Daily global satellite reflectance, thermal anomalies, and moisture layers.",
+      name: "NASA Worldview (Daily Satellite)",
+      description: "Daily global VIIRS/MODIS satellite reflectance, thermal anomalies, and moisture.",
       url: `https://worldview.earthdata.nasa.gov/?v=${bbox}`,
-      tier: "Free · Daily Global Pass",
+      tier: "Daily Pass · Near Real-Time",
     },
     {
       id: "google_earth",
       name: "Google Earth Web",
-      description: "High-resolution 3D terrain and historical aerial farm boundary inspection.",
+      description: "High-resolution 3D terrain and latest aerial farm boundary inspection.",
       url: `https://earth.google.com/web/@${latStr},${lngStr},160a,750d,35y,0h,0t,0r`,
       tier: "Free · High-Res Aerial",
     },
@@ -70,7 +78,7 @@ function buildFreeSatelliteLinks(lat: number, lng: number) {
       name: "Zoom Earth Live Satellite",
       description: "Near real-time satellite cloud cover, rainfall radar, and wind tracking.",
       url: `https://zoom.earth/maps/satellite/#view=${latStr},${lngStr},14z`,
-      tier: "Free · Live Weather Sat",
+      tier: "Live · Weather & Clouds",
     },
     {
       id: "isro_bhuvan",
@@ -82,11 +90,169 @@ function buildFreeSatelliteLinks(lat: number, lng: number) {
     {
       id: "usgs_earthexplorer",
       name: "USGS EarthExplorer (Landsat)",
-      description: "Long-term historical Landsat thermal and agricultural archive.",
+      description: "Latest & historical Landsat thermal and agricultural satellite archive.",
       url: `https://earthexplorer.usgs.gov/`,
-      tier: "Free · Historical Archive",
+      tier: "Free · Landsat Archive",
     },
   ];
+}
+
+let cachedEsriRelease: { date: string; fetchedAt: number } | null = null;
+async function getLatestEsriReleaseDate(): Promise<string | null> {
+  if (cachedEsriRelease && Date.now() - cachedEsriRelease.fetchedAt < 6 * 60 * 60 * 1000) {
+    return cachedEsriRelease.date;
+  }
+  try {
+    const res = await fetch(
+      "https://s3-us-west-2.amazonaws.com/config.maptiles.arcgis.com/waybackconfig.json",
+      { headers: { "User-Agent": "DhartiPutra-Agritech/1.0" } }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, { itemTitle?: string }>;
+    let latestDate = "";
+    for (const entry of Object.values(data)) {
+      const m = entry?.itemTitle?.match(/(\d{4}-\d{2}-\d{2})/);
+      if (m && m[1] > latestDate) {
+        latestDate = m[1];
+      }
+    }
+    if (latestDate) {
+      cachedEsriRelease = { date: latestDate, fetchedAt: Date.now() };
+      return latestDate;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchLatestSentinelScene(lat: number, lng: number) {
+  const queryStac = async (maxCloud: number) => {
+    const res = await fetch("https://planetarycomputer.microsoft.com/api/stac/v1/search", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "DhartiPutra-Agritech/1.0",
+      },
+      body: JSON.stringify({
+        collections: ["sentinel-2-l2a"],
+        intersects: { type: "Point", coordinates: [lng, lat] },
+        query: { "eo:cloud_cover": { lt: maxCloud } },
+        limit: 1,
+        sortby: [{ field: "properties.datetime", direction: "desc" }],
+      }),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      features?: Array<{
+        id: string;
+        properties?: {
+          datetime?: string;
+          "eo:cloud_cover"?: number;
+          platform?: string;
+        };
+      }>;
+    };
+    return json.features?.[0] || null;
+  };
+
+  let feature = await queryStac(25);
+  if (!feature) {
+    feature = await queryStac(75);
+  }
+  if (!feature || !feature.properties?.datetime) {
+    return null;
+  }
+
+  const dt = new Date(feature.properties.datetime);
+  const diffDays = Math.max(0, Math.floor((Date.now() - dt.getTime()) / (24 * 60 * 60 * 1000)));
+  return {
+    itemId: feature.id,
+    datetime: feature.properties.datetime,
+    captureDate: feature.properties.datetime.slice(0, 10),
+    daysAgo: diffDays,
+    cloudCover: Number((feature.properties["eo:cloud_cover"] ?? 0).toFixed(1)),
+    platform: feature.properties.platform || "Sentinel-2",
+  };
+}
+
+function latLngToTileCoords(lat: number, lng: number, zoom: number) {
+  const n = 1 << zoom;
+  const x = Math.max(0, Math.min(n - 1, Math.floor(((lng + 180) / 360) * n)));
+  const latRad = (lat * Math.PI) / 180;
+  const y = Math.max(
+    0,
+    Math.min(
+      n - 1,
+      Math.floor(((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n)
+    )
+  );
+  return { x, y };
+}
+
+async function fetchLatestDailyNasaPass(lat: number, lng: number) {
+  const { x, y } = latLngToTileCoords(lat, lng, 8);
+  const now = new Date();
+  const candidates: string[] = [];
+  for (let d = 0; d <= 3; d++) {
+    const dt = new Date(now.getTime() - d * 24 * 60 * 60 * 1000);
+    candidates.push(dt.toISOString().slice(0, 10));
+  }
+
+  const satellites = [
+    {
+      label: "NASA NOAA-21 VIIRS",
+      trueColorLayer: "VIIRS_NOAA21_CorrectedReflectance_TrueColor",
+      nirLayer: "VIIRS_NOAA21_CorrectedReflectance_BandsM11-I2-I1",
+    },
+    {
+      label: "NASA NOAA-20 VIIRS",
+      trueColorLayer: "VIIRS_NOAA20_CorrectedReflectance_TrueColor",
+      nirLayer: "VIIRS_NOAA20_CorrectedReflectance_BandsM11-I2-I1",
+    },
+  ];
+
+  for (let dayIdx = 0; dayIdx < candidates.length; dayIdx++) {
+    const dateStr = candidates[dayIdx];
+    for (const sat of satellites) {
+      const testUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${sat.trueColorLayer}/default/${dateStr}/GoogleMapsCompatible_Level9/8/${y}/${x}.jpg`;
+      try {
+        const res = await fetch(testUrl, {
+          method: "HEAD",
+          headers: { "User-Agent": "DhartiPutra-Agritech/1.0" },
+        });
+        const len = Number(res.headers.get("content-length") || "0");
+        if (res.ok && len > 2500) {
+          return {
+            captureDate: dateStr,
+            daysAgo: dayIdx,
+            ageLabel:
+              dayIdx === 0
+                ? "Today (<24h)"
+                : dayIdx === 1
+                ? "Yesterday (~24h ago)"
+                : `${dayIdx} days ago (~${dayIdx * 24}h)`,
+            satellite: sat.label,
+            trueColorLayer: sat.trueColorLayer,
+            nirLayer: sat.nirLayer,
+          };
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+
+  // Fallback to yesterday NOAA-20
+  const yest = candidates[1];
+  return {
+    captureDate: yest,
+    daysAgo: 1,
+    ageLabel: "Within 48h",
+    satellite: "NASA NOAA-20 VIIRS",
+    trueColorLayer: "VIIRS_NOAA20_CorrectedReflectance_TrueColor",
+    nirLayer: "VIIRS_NOAA20_CorrectedReflectance_BandsM11-I2-I1",
+  };
 }
 
 async function fetchOpenMeteoAgro(lat: number, lng: number) {
@@ -132,13 +298,41 @@ async function startServer() {
     res.json({ ok: true, service: "DhartiPutra.tech", developer: "SMD (Shree Momay Development)" });
   });
 
-  // 0. CORS-enabled Satellite Tile Proxy for real pixel-level NDVI Heatmap computation
+  // 0a. Live <=48h NASA NOAA-21/20 Pass + Latest 10m Sentinel-2 Scene & Esri Release Metadata
+  app.get("/api/satellite/latest-scene", async (req, res) => {
+    try {
+      const lat = Number(req.query.lat);
+      const lng = Number(req.query.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        res.status(400).json({ error: "Valid coordinates are required." });
+        return;
+      }
+      const [dailyPass, sentinelScene, esriReleaseDate] = await Promise.all([
+        fetchLatestDailyNasaPass(lat, lng),
+        fetchLatestSentinelScene(lat, lng),
+        getLatestEsriReleaseDate(),
+      ]);
+      res.json({
+        dailyPass,
+        sentinelScene,
+        esriReleaseDate,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to look up latest satellite pass.";
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // 0b. CORS-enabled Latest Satellite Tile Proxy (<=48h NASA NOAA-21/20 RGB & NIR-Red, Live Sentinel-2 RGB & NIR NDVI, Latest Esri, Google)
   app.get("/api/satellite/tile", async (req, res) => {
     try {
       const z = Number(req.query.z);
       const x = Number(req.query.x);
       const y = Number(req.query.y);
       const provider = String(req.query.provider || "google");
+      const itemId = String(req.query.itemId || "");
+      const dateParam = String(req.query.date || "");
+      const layerParam = String(req.query.layer || "");
 
       if (
         !Number.isInteger(z) ||
@@ -155,14 +349,48 @@ async function startServer() {
         return;
       }
 
+      const validItemId = /^[A-Za-z0-9_.-]{10,120}$/.test(itemId);
+      const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(dateParam)
+        ? dateParam
+        : new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+      const allowedNasaLayers = new Set([
+        "VIIRS_NOAA21_CorrectedReflectance_TrueColor",
+        "VIIRS_NOAA20_CorrectedReflectance_TrueColor",
+        "VIIRS_NOAA21_CorrectedReflectance_BandsM11-I2-I1",
+        "VIIRS_NOAA20_CorrectedReflectance_BandsM11-I2-I1",
+      ]);
+
       let upstreamUrl = "";
       if (provider === "google") {
         const sub = (x + y) % 4;
         upstreamUrl = `https://mt${sub}.google.com/vt/lyrs=s&x=${x}&y=${y}&z=${z}`;
       } else if (provider === "esri") {
-        upstreamUrl = `https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+        upstreamUrl = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
       } else if (provider === "sentinel") {
-        upstreamUrl = `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/${z}/${y}/${x}.jpg`;
+        upstreamUrl = `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/${z}/${y}/${x}.jpg`;
+      } else if (provider === "sentinel_live") {
+        if (!validItemId) {
+          res.status(400).json({ error: "Valid Sentinel-2 itemId is required." });
+          return;
+        }
+        upstreamUrl = `https://planetarycomputer.microsoft.com/api/data/v1/collections/sentinel-2-l2a/items/${encodeURIComponent(itemId)}/tiles/WebMercatorQuad/${z}/${x}/${y}@1x?assets=visual`;
+      } else if (provider === "sentinel_ndvi") {
+        if (!validItemId) {
+          res.status(400).json({ error: "Valid Sentinel-2 itemId is required." });
+          return;
+        }
+        upstreamUrl = `https://planetarycomputer.microsoft.com/api/data/v1/collections/sentinel-2-l2a/items/${encodeURIComponent(itemId)}/tiles/WebMercatorQuad/${z}/${x}/${y}@1x?assets=B08&assets=B04&asset_as_band=true&expression=(B08-B04)/(B08%2BB04)&rescale=-0.1,0.9&format=png`;
+      } else if (provider === "nasa_viirs") {
+        const targetLayer = allowedNasaLayers.has(layerParam)
+          ? layerParam
+          : "VIIRS_NOAA21_CorrectedReflectance_TrueColor";
+        upstreamUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${targetLayer}/default/${safeDate}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
+      } else if (provider === "nasa_nir_48h") {
+        const targetLayer = allowedNasaLayers.has(layerParam)
+          ? layerParam
+          : "VIIRS_NOAA21_CorrectedReflectance_BandsM11-I2-I1";
+        upstreamUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${targetLayer}/default/${safeDate}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
       } else {
         res.status(400).json({ error: "Unsupported satellite provider." });
         return;
@@ -180,7 +408,7 @@ async function startServer() {
       const contentType = tileRes.headers.get("content-type") || "image/jpeg";
       const buf = Buffer.from(await tileRes.arrayBuffer());
       res.setHeader("Content-Type", contentType);
-      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.setHeader("Cache-Control", "public, max-age=3600");
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.send(buf);
     } catch {

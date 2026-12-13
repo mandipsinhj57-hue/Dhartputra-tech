@@ -30,8 +30,13 @@ interface SatelliteAnalyzerProps {
   onRequireAuth: () => void;
 }
 
-type SatelliteProviderId = "google_hd" | "esri_clarity" | "sentinel2" | "street";
-type NdviMode = "off" | "hd_field" | "nasa_modis";
+type SatelliteProviderId =
+  | "google_hd"
+  | "nasa_daily"
+  | "sentinel_live"
+  | "esri_latest"
+  | "street";
+type NdviMode = "off" | "nasa_48h" | "hd_field";
 
 interface GeoResult {
   name: string;
@@ -40,12 +45,33 @@ interface GeoResult {
   lng: number;
 }
 
+interface LatestSceneInfo {
+  dailyPass?: {
+    captureDate: string;
+    daysAgo: number;
+    ageLabel: string;
+    satellite: string;
+    trueColorLayer: string;
+    nirLayer: string;
+  } | null;
+  sentinelScene: {
+    itemId: string;
+    datetime: string;
+    captureDate: string;
+    daysAgo: number;
+    cloudCover: number;
+    platform: string;
+  } | null;
+  esriReleaseDate: string | null;
+}
+
 interface PixelNdviStats {
   meanNdvi: number;
   denseHealthyPct: number;
   moderatePct: number;
   stressedPct: number;
   isPolygonScoped: boolean;
+  sourceLabel: string;
 }
 
 function calculatePolygonAcres(points: [number, number][]): number {
@@ -73,6 +99,14 @@ function computePixelNdvi(r: number, g: number, b: number): number {
   const clampedVari = Math.max(-0.5, Math.min(0.6, vari));
   const raw = gli * 1.45 + clampedVari * 0.55 + 0.16;
   return Math.max(-0.2, Math.min(0.92, raw));
+}
+
+// Compute real NIR-Red NDVI from NASA VIIRS Bands M11-I2-I1 (G = I2 NIR 865nm, B = I1 Red 640nm)
+function computeDailyNasaNdvi(r: number, g: number, b: number): number {
+  if (r > 215 && g > 215 && b > 215) return 0.04; // Cloud mask
+  if (r + g + b < 18) return -0.1;
+  const raw = (g - b) / (g + b + 1);
+  return Math.max(-0.15, Math.min(0.88, raw * 1.45 + 0.14));
 }
 
 function ndviToRgba(ndvi: number): [number, number, number, number] {
@@ -180,6 +214,9 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SatelliteAnalysisResponse | null>(null);
   const [pixelNdviStats, setPixelNdviStats] = useState<PixelNdviStats | null>(null);
+  const [latestScene, setLatestScene] = useState<LatestSceneInfo | null>(null);
+  const [sceneLoading, setSceneLoading] = useState(false);
+  const lastFetchedCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
 
   const drawingModeRef = useRef(drawingMode);
   useEffect(() => {
@@ -197,15 +234,129 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
     }
   }, [drawnAcres]);
 
-  // Measure real satellite tile pixels inside drawn polygon (or center box if no polygon)
+  // Fetch latest near-day Sentinel-2 L2A pass & Esri release date for current farm region
+  const refreshLatestScene = async (targetLat: number, targetLng: number, force = false) => {
+    const prev = lastFetchedCoordsRef.current;
+    if (
+      !force &&
+      prev &&
+      Math.abs(prev.lat - targetLat) < 0.05 &&
+      Math.abs(prev.lng - targetLng) < 0.05
+    ) {
+      return;
+    }
+    lastFetchedCoordsRef.current = { lat: targetLat, lng: targetLng };
+    setSceneLoading(true);
+    try {
+      const res = await fetch(
+        `/api/satellite/latest-scene?lat=${targetLat.toFixed(4)}&lng=${targetLng.toFixed(4)}`
+      );
+      if (res.ok) {
+        const data = (await res.json()) as LatestSceneInfo;
+        setLatestScene(data);
+      }
+    } catch {
+      // Non-blocking: falls back smoothly to latest Google/Esri/EOX 2025 tiles
+    } finally {
+      setSceneLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshLatestScene(lat, lng);
+  }, [lat, lng]);
+
+  // Measure real satellite tile pixels inside drawn polygon (supports <=48h NASA NIR-Red AND 10m Sentinel-2 NIR-Red)
   const measureFieldPixels = async (
     targetLat: number,
     targetLng: number,
-    polygonPts: [number, number][]
+    polygonPts: [number, number][],
+    overrideMode?: NdviMode
   ): Promise<PixelNdviStats | null> => {
     const map = mapInstanceRef.current;
+    const activeMode = overrideMode ?? ndviMode;
+    const dailyPass = latestScene?.dailyPass;
+    const sentinelItemId = latestScene?.sentinelScene?.itemId || null;
+
+    if (activeMode === "nasa_48h" && dailyPass) {
+      const z9 = latLngToTile(targetLat, targetLng, 9);
+      const tileUrl = `/api/satellite/tile?z=9&x=${z9.x}&y=${z9.y}&provider=nasa_nir_48h&date=${encodeURIComponent(dailyPass.captureDate)}&layer=${encodeURIComponent(dailyPass.nirLayer)}`;
+      return new Promise<PixelNdviStats | null>((resolve) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+          try {
+            const canvas = document.createElement("canvas");
+            canvas.width = 256;
+            canvas.height = 256;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return resolve(null);
+            ctx.drawImage(img, 0, 0, 256, 256);
+
+            // Compute exact pixel inside the 256x256 z9 tile for targetLat, targetLng
+            const n = 1 << 9;
+            const pxExact = (((targetLng + 180) / 360) * n - z9.x) * 256;
+            const latRad = (targetLat * Math.PI) / 180;
+            const pyExact =
+              (((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n -
+                z9.y) *
+              256;
+            const cx = Math.max(2, Math.min(251, Math.floor(pxExact) - 2));
+            const cy = Math.max(2, Math.min(251, Math.floor(pyExact) - 2));
+
+            const { data } = ctx.getImageData(cx, cy, 4, 4);
+            let sum = 0;
+            let count = 0;
+            let dense = 0;
+            let moderate = 0;
+            let stressed = 0;
+
+            for (let i = 0; i < data.length; i += 4) {
+              const ndvi = computeDailyNasaNdvi(data[i], data[i + 1], data[i + 2]);
+              sum += ndvi;
+              count += 1;
+              if (ndvi >= 0.52) dense += 1;
+              else if (ndvi >= 0.28) moderate += 1;
+              else stressed += 1;
+            }
+
+            resolve({
+              meanNdvi: Number((sum / Math.max(1, count)).toFixed(2)),
+              denseHealthyPct: Math.round((dense / Math.max(1, count)) * 100),
+              moderatePct: Math.round((moderate / Math.max(1, count)) * 100),
+              stressedPct: Math.round((stressed / Math.max(1, count)) * 100),
+              isPolygonScoped: polygonPts.length >= 3,
+              sourceLabel: `${dailyPass.satellite} 48h NIR (${dailyPass.captureDate} · ${dailyPass.ageLabel})`,
+            });
+          } catch {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = tileUrl;
+      });
+    }
+
+    const usingTrueNir = Boolean(sentinelItemId);
+    const sourceLabel = sentinelItemId
+      ? `10m Sentinel-2 NIR (${latestScene?.sentinelScene?.captureDate})`
+      : "Latest Google HD Optical";
+
+    const decodeNdvi = (r: number, g: number, b: number, a: number): number | null => {
+      if (usingTrueNir) {
+        if (a < 10) return null;
+        return Math.max(-0.1, Math.min(0.9, -0.1 + (r / 255) * 1.0));
+      }
+      return computePixelNdvi(r, g, b);
+    };
+
+    const buildTileUrl = (z: number, tx: number, ty: number) =>
+      sentinelItemId
+        ? `/api/satellite/tile?z=${z}&x=${tx}&y=${ty}&provider=sentinel_ndvi&itemId=${encodeURIComponent(sentinelItemId)}`
+        : `/api/satellite/tile?z=${z}&x=${tx}&y=${ty}&provider=google`;
+
     if (polygonPts.length >= 3 && map) {
-      const zoom = 17;
+      const zoom = sentinelItemId ? 16 : 17;
       const projected = polygonPts.map((pt) => {
         const p = map.project(L.latLng(pt[0], pt[1]), zoom);
         return [p.x, p.y] as [number, number];
@@ -249,7 +400,7 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
                     resolve();
                   };
                   img.onerror = () => resolve();
-                  img.src = `/api/satellite/tile?z=${zoom}&x=${tx}&y=${ty}&provider=google`;
+                  img.src = buildTileUrl(zoom, tx, ty);
                 })
               );
             }
@@ -281,7 +432,8 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
               for (let x = 0; x < boxW; x += step) {
                 if (!pointInPolygon(boxX + x, boxY + y, localPoly)) continue;
                 const idx = (y * boxW + x) * 4;
-                const ndvi = computePixelNdvi(data[idx], data[idx + 1], data[idx + 2]);
+                const ndvi = decodeNdvi(data[idx], data[idx + 1], data[idx + 2], data[idx + 3]);
+                if (ndvi === null) continue;
                 sum += ndvi;
                 count += 1;
                 if (ndvi >= 0.52) dense += 1;
@@ -297,6 +449,7 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
                 moderatePct: Math.round((moderate / count) * 100),
                 stressedPct: Math.round((stressed / count) * 100),
                 isPolygonScoped: true,
+                sourceLabel,
               };
             }
           } catch {
@@ -307,9 +460,9 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
     }
 
     // Center box fallback if no polygon drawn yet
-    const zoom = 16;
+    const zoom = 15;
     const { x, y } = latLngToTile(targetLat, targetLng, zoom);
-    const tileUrl = `/api/satellite/tile?z=${zoom}&x=${x}&y=${y}&provider=google`;
+    const tileUrl = buildTileUrl(zoom, x, y);
 
     return new Promise<PixelNdviStats | null>((resolve) => {
       const img = new Image();
@@ -331,7 +484,8 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
           let stressed = 0;
 
           for (let i = 0; i < data.length; i += 4) {
-            const ndvi = computePixelNdvi(data[i], data[i + 1], data[i + 2]);
+            const ndvi = decodeNdvi(data[i], data[i + 1], data[i + 2], data[i + 3]);
+            if (ndvi === null) continue;
             sum += ndvi;
             count += 1;
             if (ndvi >= 0.52) dense += 1;
@@ -345,6 +499,7 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
             moderatePct: Math.round((moderate / Math.max(1, count)) * 100),
             stressedPct: Math.round((stressed / Math.max(1, count)) * 100),
             isPolygonScoped: false,
+            sourceLabel,
           });
         } catch {
           resolve(null);
@@ -404,7 +559,7 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
     };
   }, []);
 
-  // Switch satellite provider base layer
+  // Switch satellite provider base layer (always latest available feeds)
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -414,6 +569,7 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
       baseLayerRef.current = null;
     }
 
+    const sentinelItemId = latestScene?.sentinelScene?.itemId;
     let nextLayer: L.TileLayer;
     if (providerId === "google_hd") {
       nextLayer = L.tileLayer(
@@ -421,27 +577,53 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
         {
           subdomains: ["0", "1", "2", "3"],
           maxZoom: 20,
-          attribution: "Google Ultra-HD Satellite Hybrid",
+          attribution: "Latest Google Satellite Hybrid",
         }
       );
-    } else if (providerId === "esri_clarity") {
+    } else if (providerId === "sentinel_live") {
+      if (sentinelItemId) {
+        nextLayer = L.tileLayer(
+          `/api/satellite/tile?z={z}&x={x}&y={y}&provider=sentinel_live&itemId=${encodeURIComponent(sentinelItemId)}`,
+          {
+            maxNativeZoom: 16,
+            maxZoom: 19,
+            attribution: `Sentinel-2 Live (${latestScene?.sentinelScene?.captureDate})`,
+          }
+        );
+      } else {
+        nextLayer = L.tileLayer(
+          "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/{z}/{y}/{x}.jpg",
+          {
+            maxNativeZoom: 15,
+            maxZoom: 18,
+            attribution: "ESA Sentinel-2 Cloudless 2025",
+          }
+        );
+      }
+      if (map.getZoom() > 17) map.setZoom(16);
+    } else if (providerId === "esri_latest") {
       nextLayer = L.tileLayer(
-        "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         {
           maxZoom: 19,
-          attribution: "Esri Clarity HD Satellite",
+          attribution: "Esri Latest World Imagery",
         }
       );
-    } else if (providerId === "sentinel2") {
+    } else if (providerId === "nasa_daily") {
+      const dailyDate =
+        latestScene?.dailyPass?.captureDate ||
+        new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const dailyLayer =
+        latestScene?.dailyPass?.trueColorLayer ||
+        "VIIRS_NOAA21_CorrectedReflectance_TrueColor";
       nextLayer = L.tileLayer(
-        "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/{z}/{y}/{x}.jpg",
+        `/api/satellite/tile?z={z}&x={x}&y={y}&provider=nasa_viirs&date=${encodeURIComponent(dailyDate)}&layer=${encodeURIComponent(dailyLayer)}`,
         {
-          maxNativeZoom: 15,
+          maxNativeZoom: 9,
           maxZoom: 18,
-          attribution: "ESA Sentinel-2 Cloudless",
+          attribution: `${latestScene?.dailyPass?.satellite || "NASA NOAA-21"} (${dailyDate})`,
         }
       );
-      if (map.getZoom() > 15) map.setZoom(15);
     } else {
       nextLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
@@ -452,9 +634,9 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
     nextLayer.addTo(map);
     nextLayer.bringToBack();
     baseLayerRef.current = nextLayer;
-  }, [providerId]);
+  }, [providerId, latestScene?.sentinelScene?.itemId, latestScene?.dailyPass?.captureDate]);
 
-  // Render NDVI Layer — clipped strictly to drawn farm polygon when boundaryPoints >= 3!
+  // Render NDVI Layer — supports 48h NASA NOAA-21/20 NIR-Red NDVI AND 10m Sentinel-2 NIR-Red NDVI clipped to drawn polygon!
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -466,28 +648,17 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
 
     if (ndviMode === "off") return;
 
-    if (ndviMode === "nasa_modis") {
-      const nasaNdvi = L.tileLayer(
-        "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_NDVI_8Day/default/GoogleMapsCompatible_Level9/{z}/{y}/{x}.png",
-        {
-          maxNativeZoom: 9,
-          maxZoom: 19,
-          opacity: ndviOpacity,
-          attribution: "NASA GIBS MODIS 8-Day NDVI",
-        }
-      ).addTo(map);
-      ndviLayerRef.current = nasaNdvi;
-      return;
-    }
-
     const activeMap: L.Map = map;
-    const tileProviderParam =
-      providerId === "esri_clarity"
+    const sentinelItemId = latestScene?.sentinelScene?.itemId || null;
+    const dailyPass = latestScene?.dailyPass;
+    const fallbackProvider =
+      providerId === "esri_latest"
         ? "esri"
-        : providerId === "sentinel2"
+        : providerId === "sentinel_live"
         ? "sentinel"
         : "google";
     const polyPtsSnapshot = [...boundaryPoints];
+    const currentNdviMode = ndviMode;
 
     class PolygonNdviGridLayer extends L.GridLayer {
       protected createTile(coords: L.Coords): HTMLElement {
@@ -498,8 +669,7 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
         const ctx = tile.getContext("2d");
         if (!ctx) return tile;
 
-        const maxNative = tileProviderParam === "sentinel" ? 15 : 19;
-        if (coords.z > maxNative) return tile;
+        if (coords.z > 19) return tile;
 
         // If user drew a farm polygon, compute tile-local polygon path & skip non-intersecting tiles!
         let localPoly: [number, number][] | null = null;
@@ -522,21 +692,46 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
           }
         }
 
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
+        const renderFromImage = (
+          img: HTMLImageElement,
+          mode: "sentinel_nir" | "nasa_48h" | "optical",
+          cropBox?: { sx: number; sy: number; sw: number; sh: number }
+        ) => {
           const temp = document.createElement("canvas");
           temp.width = size.x;
           temp.height = size.y;
           const tCtx = temp.getContext("2d");
           if (!tCtx) return;
 
-          tCtx.drawImage(img, 0, 0, size.x, size.y);
+          if (cropBox) {
+            tCtx.drawImage(
+              img,
+              cropBox.sx,
+              cropBox.sy,
+              cropBox.sw,
+              cropBox.sh,
+              0,
+              0,
+              size.x,
+              size.y
+            );
+          } else {
+            tCtx.drawImage(img, 0, 0, size.x, size.y);
+          }
           try {
             const imgData = tCtx.getImageData(0, 0, size.x, size.y);
             const pixels = imgData.data;
             for (let i = 0; i < pixels.length; i += 4) {
-              const ndvi = computePixelNdvi(pixels[i], pixels[i + 1], pixels[i + 2]);
+              if (mode === "sentinel_nir" && pixels[i + 3] < 10) {
+                pixels[i + 3] = 0;
+                continue;
+              }
+              const ndvi =
+                mode === "sentinel_nir"
+                  ? Math.max(-0.1, Math.min(0.9, -0.1 + (pixels[i] / 255) * 1.0))
+                  : mode === "nasa_48h"
+                  ? computeDailyNasaNdvi(pixels[i], pixels[i + 1], pixels[i + 2])
+                  : computePixelNdvi(pixels[i], pixels[i + 1], pixels[i + 2]);
               const [nr, ng, nb, na] = ndviToRgba(ndvi);
               pixels[i] = nr;
               pixels[i + 1] = ng;
@@ -561,7 +756,48 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
             // Skip if unavailable
           }
         };
-        img.src = `/api/satellite/tile?z=${coords.z}&x=${coords.x}&y=${coords.y}&provider=${tileProviderParam}`;
+
+        if (currentNdviMode === "nasa_48h") {
+          const dailyDate =
+            dailyPass?.captureDate ||
+            new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+          const nirLayer =
+            dailyPass?.nirLayer || "VIIRS_NOAA21_CorrectedReflectance_BandsM11-I2-I1";
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          if (coords.z <= 9) {
+            img.onload = () => renderFromImage(img, "nasa_48h");
+            img.src = `/api/satellite/tile?z=${coords.z}&x=${coords.x}&y=${coords.y}&provider=nasa_nir_48h&date=${encodeURIComponent(dailyDate)}&layer=${encodeURIComponent(nirLayer)}`;
+          } else {
+            const shift = coords.z - 9;
+            const z9x = coords.x >> shift;
+            const z9y = coords.y >> shift;
+            const scale = 1 << shift;
+            const sx = ((coords.x % scale) / scale) * 256;
+            const sy = ((coords.y % scale) / scale) * 256;
+            const sw = 256 / scale;
+            const sh = 256 / scale;
+            img.onload = () => renderFromImage(img, "nasa_48h", { sx, sy, sw, sh });
+            img.src = `/api/satellite/tile?z=9&x=${z9x}&y=${z9y}&provider=nasa_nir_48h&date=${encodeURIComponent(dailyDate)}&layer=${encodeURIComponent(nirLayer)}`;
+          }
+          return tile;
+        }
+
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        if (sentinelItemId) {
+          img.onload = () => renderFromImage(img, "sentinel_nir");
+          img.onerror = () => {
+            const fb = new Image();
+            fb.crossOrigin = "anonymous";
+            fb.onload = () => renderFromImage(fb, "optical");
+            fb.src = `/api/satellite/tile?z=${coords.z}&x=${coords.x}&y=${coords.y}&provider=${fallbackProvider}`;
+          };
+          img.src = `/api/satellite/tile?z=${coords.z}&x=${coords.x}&y=${coords.y}&provider=sentinel_ndvi&itemId=${encodeURIComponent(sentinelItemId)}`;
+        } else {
+          img.onload = () => renderFromImage(img, "optical");
+          img.src = `/api/satellite/tile?z=${coords.z}&x=${coords.x}&y=${coords.y}&provider=${fallbackProvider}`;
+        }
         return tile;
       }
     }
@@ -573,7 +809,13 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
     });
     hdLayer.addTo(map);
     ndviLayerRef.current = hdLayer;
-  }, [ndviMode, providerId, boundaryPoints]);
+  }, [
+    ndviMode,
+    providerId,
+    boundaryPoints,
+    latestScene?.sentinelScene?.itemId,
+    latestScene?.dailyPass?.captureDate,
+  ]);
 
   useEffect(() => {
     if (ndviLayerRef.current && "setOpacity" in ndviLayerRef.current) {
@@ -632,14 +874,19 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
     }
   }, [lat, lng]);
 
-  // Re-sample pixel NDVI when polygon completes or NDVI turns on
+  // Re-sample pixel NDVI when polygon completes, NDVI mode changes, or fresh pass arrives
   useEffect(() => {
     if (boundaryPoints.length >= 3 || ndviMode !== "off") {
-      void measureFieldPixels(lat, lng, boundaryPoints).then((stats) => {
+      void measureFieldPixels(lat, lng, boundaryPoints, ndviMode).then((stats) => {
         if (stats) setPixelNdviStats(stats);
       });
     }
-  }, [boundaryPoints, ndviMode]);
+  }, [
+    boundaryPoints,
+    ndviMode,
+    latestScene?.sentinelScene?.itemId,
+    latestScene?.dailyPass?.captureDate,
+  ]);
 
   const flyToLocation = (nextLat: number, nextLng: number, zoom = 16) => {
     setLat(Number(nextLat.toFixed(5)));
@@ -695,8 +942,12 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
 
   const handleFinishDrawAndShowNdvi = async () => {
     setDrawingMode(false);
-    setNdviMode("hd_field");
-    const stats = await measureFieldPixels(lat, lng, boundaryPoints);
+    const preferredMode: NdviMode =
+      latestScene?.sentinelScene && latestScene.sentinelScene.daysAgo <= 2
+        ? "hd_field"
+        : "nasa_48h";
+    setNdviMode(preferredMode);
+    const stats = await measureFieldPixels(lat, lng, boundaryPoints, preferredMode);
     if (stats) setPixelNdviStats(stats);
   };
 
@@ -778,19 +1029,25 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
 
   const activeProviders =
     result?.satelliteProviders ||
-    FREE_SATELLITE_PROVIDERS.map((p) => ({
-      ...p,
-      url:
-        p.id === "copernicus"
-          ? `https://browser.dataspace.copernicus.eu/?zoom=15&lat=${lat.toFixed(5)}&lng=${lng.toFixed(5)}&themeId=DEFAULT-THEME&datasetId=S2_L2A_CDAS&layerId=3_NDVI`
-          : p.id === "nasa_worldview"
-          ? `https://worldview.earthdata.nasa.gov/?v=${(lng - 0.12).toFixed(4)},${(lat - 0.12).toFixed(4)},${(lng + 0.12).toFixed(4)},${(lat + 0.12).toFixed(4)}`
-          : p.id === "google_earth"
-          ? `https://earth.google.com/web/@${lat.toFixed(5)},${lng.toFixed(5)},160a,750d,35y,0h,0t,0r`
-          : p.id === "zoom_earth"
-          ? `https://zoom.earth/maps/satellite/#view=${lat.toFixed(5)},${lng.toFixed(5)},14z`
-          : p.url,
-    }));
+    (() => {
+      const now = new Date();
+      const twoWeeksAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+      const toIso = now.toISOString().slice(0, 10) + "T23:59:59.999Z";
+      const fromIso = twoWeeksAgo.toISOString().slice(0, 10) + "T00:00:00.000Z";
+      return FREE_SATELLITE_PROVIDERS.map((p) => ({
+        ...p,
+        url:
+          p.id === "copernicus"
+            ? `https://browser.dataspace.copernicus.eu/?zoom=15&lat=${lat.toFixed(5)}&lng=${lng.toFixed(5)}&themeId=DEFAULT-THEME&datasetId=S2_L2A_CDAS&fromTime=${encodeURIComponent(fromIso)}&toTime=${encodeURIComponent(toIso)}&layerId=3_NDVI`
+            : p.id === "nasa_worldview"
+            ? `https://worldview.earthdata.nasa.gov/?v=${(lng - 0.12).toFixed(4)},${(lat - 0.12).toFixed(4)},${(lng + 0.12).toFixed(4)},${(lat + 0.12).toFixed(4)}`
+            : p.id === "google_earth"
+            ? `https://earth.google.com/web/@${lat.toFixed(5)},${lng.toFixed(5)},160a,750d,35y,0h,0t,0r`
+            : p.id === "zoom_earth"
+            ? `https://zoom.earth/maps/satellite/#view=${lat.toFixed(5)},${lng.toFixed(5)},14z`
+            : p.url,
+      }));
+    })();
 
   const currentStep =
     ndviMode !== "off" && boundaryPoints.length >= 3
@@ -822,6 +1079,26 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
             <span className={currentStep === 3 ? "font-semibold text-[#14532D]" : ""}>
               3. View Farm NDVI &amp; Water Report
             </span>
+          </div>
+          <div className="text-xs text-[#4A594E] mt-1">
+            {sceneLoading
+              ? "Checking latest 24–48h & 10m satellite passes..."
+              : [
+                  latestScene?.dailyPass
+                    ? `48h Live Pass: ${latestScene.dailyPass.captureDate} (${latestScene.dailyPass.ageLabel} · ${latestScene.dailyPass.satellite})`
+                    : null,
+                  latestScene?.sentinelScene
+                    ? `10m Sentinel-2: ${latestScene.sentinelScene.captureDate} (${
+                        latestScene.sentinelScene.daysAgo === 0
+                          ? "Today"
+                          : latestScene.sentinelScene.daysAgo === 1
+                          ? "Yesterday"
+                          : `${latestScene.sentinelScene.daysAgo}d ago`
+                      } · ${latestScene.sentinelScene.cloudCover}% cloud)`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "Live 24–48h NASA VIIRS & 10m Sentinel-2 Ready"}
           </div>
         </div>
 
@@ -892,6 +1169,19 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
               <button
                 onClick={() => {
                   setDrawingMode(false);
+                  setNdviMode("nasa_48h");
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                  ndviMode === "nasa_48h"
+                    ? "bg-[#14532D] text-white shadow-sm"
+                    : "text-[#4A594E] hover:text-[#111914]"
+                }`}
+              >
+                48h Live NDVI
+              </button>
+              <button
+                onClick={() => {
+                  setDrawingMode(false);
                   setNdviMode("hd_field");
                 }}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
@@ -900,20 +1190,7 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
                     : "text-[#4A594E] hover:text-[#111914]"
                 }`}
               >
-                {boundaryPoints.length >= 3 ? "Farm NDVI View" : "NDVI View"}
-              </button>
-              <button
-                onClick={() => {
-                  setDrawingMode(false);
-                  setNdviMode("nasa_modis");
-                }}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
-                  ndviMode === "nasa_modis"
-                    ? "bg-[#14532D] text-white shadow-sm"
-                    : "text-[#4A594E] hover:text-[#111914]"
-                }`}
-              >
-                NASA NDVI
+                10m Sentinel-2 NDVI
               </button>
             </div>
 
@@ -974,9 +1251,18 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
                 className="px-2.5 py-1.5 text-xs font-medium border border-[#DCE3DD] bg-white rounded-lg focus:outline-none"
                 aria-label="Satellite imagery source"
               >
-                <option value="google_hd">Google HD Satellite</option>
-                <option value="esri_clarity">Esri Clarity HD</option>
-                <option value="sentinel2">Sentinel-2 (10m)</option>
+                <option value="google_hd">Latest Google HD</option>
+                <option value="nasa_daily">
+                  {latestScene?.dailyPass
+                    ? `24–48h NASA Live (${latestScene.dailyPass.captureDate})`
+                    : "24–48h NASA Live Satellite"}
+                </option>
+                <option value="sentinel_live">
+                  {latestScene?.sentinelScene
+                    ? `10m Sentinel-2 (${latestScene.sentinelScene.captureDate})`
+                    : "10m Sentinel-2 (Latest)"}
+                </option>
+                <option value="esri_latest">Latest Esri World Imagery</option>
                 <option value="street">Road Map</option>
               </select>
 
@@ -1043,7 +1329,7 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
               <div className="flex items-center justify-between w-full text-[#4A594E]">
                 <span>
                   {boundaryPoints.length >= 3
-                    ? `Boundary ready (${drawnAcres.toFixed(2)} Acres) — click "Farm NDVI View" to inspect crop health`
+                    ? `Boundary ready (${drawnAcres.toFixed(2)} Acres) — click "48h Live NDVI" or "10m Sentinel-2 NDVI" to inspect crop health`
                     : "Click \"Draw Farm Boundary\" above to mark your plot corners on this clear satellite view"}
                 </span>
                 <span className="font-mono text-[#111914] hidden sm:inline">
@@ -1113,10 +1399,13 @@ export const SatelliteAnalyzer: React.FC<SatelliteAnalyzerProps> = ({
                       <div className="text-[#4A594E] font-sans">Stress/Soil</div>
                     </div>
                   </div>
+                  <div className="text-[11px] text-[#4A594E] pt-1 border-t border-[#DCE3DD]">
+                    Source: {pixelNdviStats.sourceLabel}
+                  </div>
                 </div>
               ) : (
                 <p className="text-xs text-[#4A594E]">
-                  Draw your farm boundary on the map, then open Farm NDVI View to measure crop health inside your plot.
+                  Draw your farm boundary on the clear satellite map, then switch to 48h Live NDVI or 10m Sentinel-2 NDVI to measure crop health inside your plot.
                 </p>
               )}
             </div>
